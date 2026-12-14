@@ -513,7 +513,7 @@ function cardEl(c, o) {
 
 function renderHomeStat() {
   const o = App.onl, el = $('onl'); el.className = 'stat' + (o.st === 'ok' ? ' good' : '');
-  el.replaceChildren(h('b', { text: o.st === 'ok' ? 'Online disponível. ' : o.st === 'checking' ? 'Verificando o online… ' : 'Online indisponível. ' }), o.note || '');
+  el.replaceChildren(h('b', { text: o.st === 'ok' ? 'Online disponível. ' : o.st === 'checking' ? 'Verificando o online… ' : 'Sala online indisponível aqui. ' }), o.note || '');
   const can = o.st === 'ok'; $('bCreate').disabled = !can; $('bJoin').disabled = !can; $('code').disabled = !can;
 }
 
@@ -687,7 +687,7 @@ const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rj) => setTimeou
 async function initOnline() {
   try {
     for (let i = 0; i < 40 && !(window.claude && window.claude.use); i++) await sleep(150);
-    if (!(window.claude && window.claude.use)) { App.onl = { st: 'no', note: 'O online só funciona pelo link do jogo no Claude. Aqui, jogue contra o computador.' }; return renderHomeStat(); }
+    if (!(window.claude && window.claude.use)) { App.onl = { st: 'no', note: 'Nesta versão você joga contra o computador, e isso funciona normalmente. A sala online só existe pelo link do jogo no Claude.' }; return renderHomeStat(); }
     const [db, user] = await Promise.all([withTimeout(claude.use('db'), 12000), withTimeout(claude.use('user'), 12000)]);
     const uid = user ? await user.id() : null;
     if (!db || !uid) { App.onl = { st: 'no', note: 'Entre na sua conta Claude e abra o link do jogo para usar o online.' }; return renderHomeStat(); }
