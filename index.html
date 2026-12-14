@@ -168,6 +168,7 @@ button.plate{cursor:pointer;border:0}
   </section>
   <div id="modal" hidden></div>
 </div>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 (function (root) {
 'use strict';
@@ -401,7 +402,7 @@ const POS = [[50, 92], [86, 70], [86, 30], [50, 8], [14, 30], [14, 70]];
 const SPOT = [[50, 71], [70, 61], [70, 39], [50, 29], [30, 39], [30, 61]];
 const $ = id => document.getElementById(id);
 const App = { name: '', uid: null, myId: null, onl: { st: 'checking', note: '' }, g: null, host: null, hostUid: null, hostName: '', code: null, db: null,
-  inbox: null, unsubs: [], seenMsg: new Set(), sel: null, cov: false, hint: null, lastEv: 0, evReady: false, busy: false, mode: null, seenPlays: {} };
+  inbox: null, conn: null, net: null, unsubs: [], seenMsg: new Set(), sel: null, cov: false, hint: null, lastEv: 0, evReady: false, busy: false, mode: null, seenPlays: {} };
 
 function h(tag, attrs) {
   const e = document.createElement(tag);
@@ -471,6 +472,7 @@ function send(a) {
   const g = App.g; if (!g) return; App.busy = true; renderActionsSafe();
   const msg = { uid: App.uid, name: App.name, v: g.v, a };
   if (App.host) App.host.handle(msg);
+  else if (App.conn) { try { App.conn.send({ name: App.name, v: g.v, a }); } catch (e) { App.busy = false; toast('Não consegui enviar a jogada.'); } setTimeout(() => { if (App.busy) { App.busy = false; renderActionsSafe(); } }, 4000); }
   else if (App.inbox) {
     App.inbox.add({ uid: App.uid, name: App.name, v: g.v, t: Date.now(), a }).catch(() => { App.busy = false; toast('Não consegui enviar a jogada. Tente de novo.'); renderActionsSafe(); });
     setTimeout(() => { if (App.busy) { App.busy = false; renderActionsSafe(); } }, 4000);
@@ -497,7 +499,7 @@ function route() {
 function cleanup() {
   App.unsubs.forEach(f => { try { f(); } catch (e) {} }); App.unsubs = [];
   if (App.host) App.host.stop();
-  Object.assign(App, { g: null, host: null, hostUid: null, code: null, inbox: null, seenMsg: new Set(), sel: null, cov: false, hint: null, lastEv: 0, evReady: false, busy: false, mode: null, seenPlays: {} });
+  Object.assign(App, { g: null, host: null, hostUid: null, code: null, inbox: null, conn: null, seenMsg: new Set(), sel: null, cov: false, hint: null, lastEv: 0, evReady: false, busy: false, mode: null, seenPlays: {} });
   $('modal').hidden = true;
 }
 function goHome() { cleanup(); route(); renderHomeStat(); }
@@ -686,16 +688,75 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rj) => setTimeout(() => rj(new Error('tempo')), ms))]);
 async function initOnline() {
   try {
-    for (let i = 0; i < 40 && !(window.claude && window.claude.use); i++) await sleep(150);
-    if (!(window.claude && window.claude.use)) { App.onl = { st: 'no', note: 'Nesta versão você joga contra o computador, e isso funciona normalmente. A sala online só existe pelo link do jogo no Claude.' }; return renderHomeStat(); }
-    const [db, user] = await Promise.all([withTimeout(claude.use('db'), 12000), withTimeout(claude.use('user'), 12000)]);
-    const uid = user ? await user.id() : null;
-    if (!db || !uid) { App.onl = { st: 'no', note: 'Entre na sua conta Claude e abra o link do jogo para usar o online.' }; return renderHomeStat(); }
-    let can = null; try { can = await user.can('data.write'); } catch (e) {}
-    App.db = db; App.myId = uid;
-    App.onl = can === false ? { st: 'no', note: 'Você só pode assistir. Peça ao dono do jogo para te convidar como colaborador.' } : { st: 'ok', note: 'Crie uma sala ou entre com o código de um parceiro.' };
+    for (let i = 0; i < 10 && !(window.claude && window.claude.use); i++) await sleep(150);
+    if (window.claude && window.claude.use) {
+      try {
+        const [db, user] = await Promise.all([withTimeout(claude.use('db'), 12000), withTimeout(claude.use('user'), 12000)]);
+        const uid = user ? await user.id() : null;
+        if (db && uid) {
+          let can = null; try { can = await user.can('data.write'); } catch (e) {}
+          App.db = db; App.myId = uid; App.net = 'db';
+          App.onl = can === false ? { st: 'no', note: 'Você só pode assistir. Peça ao dono do jogo para te convidar como colaborador.' } : { st: 'ok', note: 'Crie uma sala ou entre com o código de um parceiro.' };
+          return renderHomeStat();
+        }
+      } catch (e) {}
+    }
+    if (window.Peer) { App.net = 'p2p'; App.onl = { st: 'ok', note: 'Sala direta entre os navegadores. Crie uma sala e passe o código, ou entre com o código de um parceiro.' }; }
+    else App.onl = { st: 'no', note: 'Não consegui carregar o servidor de salas. Confira a internet e recarregue a página.' };
   } catch (e) { App.onl = { st: 'no', note: 'Não consegui conectar agora.' }; }
   renderHomeStat();
+}
+/* ---------- sala direta (PeerJS): o anfitrião é o servidor da partida ---------- */
+function newPeer(id) {
+  return new Promise((res, rej) => {
+    let p; try { p = id ? new Peer(id, { debug: 0 }) : new Peer({ debug: 0 }); } catch (e) { return rej(e); }
+    const t = setTimeout(() => { try { p.destroy(); } catch (e) {} rej(new Error('tempo')); }, 12000);
+    p.on('open', () => { clearTimeout(t); res(p); });
+    p.on('error', e => { clearTimeout(t); rej(e); });
+  });
+}
+async function createRoomP2P() {
+  cleanup(); App.name = getName(); App.net = 'p2p';
+  try {
+    let peer = null, code = null;
+    for (let i = 0; i < 6 && !peer; i++) { const c = genCode(); try { peer = await newPeer('truco6-' + c); code = c; } catch (e) { if (!e || e.type !== 'unavailable-id') throw e; } }
+    if (!peer) return toast('Não consegui criar a sala. Tente de novo.');
+    const conns = new Set();
+    App.mode = 'host'; App.uid = 'anfitriao'; App.code = code; App.hostUid = App.uid; App.hostName = App.name;
+    const g = E.newGame(); g.seats[0] = { k: 'human', uid: App.uid, name: App.name };
+    const push = c => { if (c.open) c.send({ t: 'state', json: JSON.stringify(App.host.g), hostName: App.hostName }); };
+    App.host = new Host(g, { hostUid: App.uid, persist: () => conns.forEach(push) });
+    peer.on('connection', conn => {
+      conns.add(conn);
+      conn.on('open', () => push(conn));
+      conn.on('data', m => { if (m && m.a && typeof m.a === 'object' && App.host) App.host.handle({ uid: 'p:' + conn.peer, name: m.name, v: m.v, a: m.a }); });
+      conn.on('close', () => conns.delete(conn));
+    });
+    peer.on('error', () => {}); peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
+    App.unsubs.push(() => { conns.forEach(c => { try { c.send({ t: 'closed' }); } catch (e) {} }); setTimeout(() => { try { peer.destroy(); } catch (e) {} }, 300); });
+    setState(g);
+  } catch (e) { cleanup(); route(); toast('Não consegui criar a sala. Confira a internet e tente de novo.'); }
+}
+async function joinRoomP2P(code) {
+  cleanup(); App.name = getName(); App.net = 'p2p';
+  try {
+    const peer = await newPeer(null);
+    App.unsubs.push(() => { try { peer.destroy(); } catch (e) {} });
+    const conn = peer.connect('truco6-' + code, { reliable: true });
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('tempo')), 12000);
+      conn.on('open', () => { clearTimeout(t); res(); });
+      peer.on('error', e => { clearTimeout(t); rej(e); });
+      conn.on('error', e => { clearTimeout(t); rej(e); });
+    });
+    App.mode = 'client'; App.uid = 'p:' + peer.id; App.code = code; App.conn = conn;
+    conn.on('data', m => {
+      if (!m) return;
+      if (m.t === 'closed') { toast('A sala foi encerrada.'); goHome(); return; }
+      if (m.t === 'state') { App.hostName = m.hostName || App.hostName; try { setState(JSON.parse(m.json)); } catch (e) {} }
+    });
+    conn.on('close', () => { if (App.conn === conn) { toast('A conexão com a sala caiu.'); goHome(); } });
+  } catch (e) { cleanup(); route(); toast(e && e.type === 'peer-unavailable' ? 'Sala não encontrada. Confira o código.' : 'Não consegui entrar na sala. Confira o código e a internet.'); }
 }
 const genCode = () => { const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; let c = ''; for (let i = 0; i < 4; i++) c += L[Math.floor(Math.random() * L.length)]; return c; };
 let writing = false, dirty = false;
@@ -720,7 +781,7 @@ function subscribeInbox() {
   const iv = setInterval(() => { Promise.resolve().then(() => col.get()).then(s => processInbox(s.docs)).catch(() => {}); }, 6000); App.unsubs.push(() => clearInterval(iv));
 }
 async function createRoom() {
-  if (App.onl.st !== 'ok') return; cleanup(); App.name = getName();
+  if (App.onl.st !== 'ok') return; if (App.net === 'p2p') return createRoomP2P(); cleanup(); App.name = getName();
   try {
     let code = null; for (let i = 0; i < 6 && !code; i++) { const c = genCode(); const s = await withTimeout(App.db.doc('rooms/' + c).get(), 10000); if (!s.exists) code = c; }
     if (!code) return toast('Não consegui criar a sala. Tente de novo.');
@@ -732,6 +793,7 @@ async function createRoom() {
 async function joinRoom(raw) {
   if (App.onl.st !== 'ok') return; const code = String(raw || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
   if (code.length !== 4) return toast('O código tem 4 letras.');
+  if (App.net === 'p2p') return joinRoomP2P(code);
   cleanup(); App.name = getName();
   try {
     const snap = await withTimeout(App.db.doc('rooms/' + code).get(), 10000), d = snap.exists ? snap.data() : null;
