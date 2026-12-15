@@ -485,6 +485,7 @@ function show(id) { ['home', 'lobby', 'game'].forEach(s => $(s).hidden = s !== i
 function setState(g) {
   if (App.g && App.mode === 'client' && g.v < App.g.v) return;
   App.g = g; App.busy = false; App.hint = null;
+  if (!(g.hand && E.canPlay(g, mySeat()))) App.cov = false;
   const hs = g.hand && g.hand.hands[mySeat()]; if (App.sel && !(hs && hs.indexOf(App.sel) >= 0)) App.sel = null;
   route();
 }
@@ -632,7 +633,7 @@ function renderGame() {
     if (App.sel === c) el.classList.add('sel'); if (App.hint && App.hint.card === c) el.classList.add('hint');
     el.addEventListener('click', () => {
       if (!can) return;
-      if (App.sel === c) { const cov = App.cov && H.trickNo > 0; App.sel = null; send({ t: 'play', card: c, cov }); }
+      if (App.sel === c) { const cov = App.cov && H.trickNo > 0; App.sel = null; App.cov = false; send({ t: 'play', card: c, cov }); }
       else { App.sel = c; renderGame(); }
     });
     return el;
